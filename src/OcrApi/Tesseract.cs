@@ -14,7 +14,15 @@ public sealed class TesseractUnavailableException(string message) : Exception(me
 
 public sealed class Tesseract(IOptions<TesseractOptions> options)
 {
-    readonly TesseractOptions _o = options.Value;
+    readonly TesseractOptions _o = Resolve(options.Value);
+
+    // Relative paths with a folder part (tesseract\\tesseract.exe, tessdata) are relative to the app folder, not the shell's cwd.
+    static TesseractOptions Resolve(TesseractOptions o)
+    {
+        var app = System.IO.Path.GetDirectoryName(Environment.ProcessPath) ?? AppContext.BaseDirectory;
+        string Abs(string p) => p == "" || System.IO.Path.IsPathRooted(p) ? p : System.IO.Path.Combine(app, p);
+        return new() { Path = o.Path.IndexOfAny(['/', '\\']) < 0 ? o.Path : Abs(o.Path), TessdataDir = Abs(o.TessdataDir), Language = o.Language };
+    }
 
     ProcessStartInfo Psi(params string[] args)
     {
