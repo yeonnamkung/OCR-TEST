@@ -11,6 +11,10 @@ var app = builder.Build();
 app.MapGet("/health", async (Tesseract t) =>
     await t.CheckAsync() is { } problem ? Results.Problem(problem, statusCode: 503) : Results.Ok());
 
+// Test page for choosing a file in the browser.
+app.MapGet("/", () => Results.Content(
+    new StreamReader(typeof(Program).Assembly.GetManifestResourceStream("OcrApi.index.html")!).ReadToEnd(), "text/html; charset=utf-8"));
+
 // POST multipart/form-data, field "file" -> { text }
 app.MapPost("/extract", async (IFormFile file, Extractor x, CancellationToken ct) =>
 {
