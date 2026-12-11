@@ -24,6 +24,7 @@ app.MapPost("/extract", async (IFormFile file, Extractor x, CancellationToken ct
         return Results.Ok(new { text = await x.ExtractAsync(file.FileName, s, ct) });
     }
     catch (UnsupportedException e) { return Results.BadRequest(new { error = e.Message }); }
+    catch (TesseractUnavailableException e) { return Results.Problem(e.Message, statusCode: 503); }
     catch (ExtractException e) { return Results.Problem(e.Message, statusCode: 500); }
 }).DisableAntiforgery();
 

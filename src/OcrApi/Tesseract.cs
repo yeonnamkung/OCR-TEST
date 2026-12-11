@@ -10,6 +10,8 @@ public sealed class TesseractOptions
     public string Language { get; set; } = "kor+eng";
 }
 
+public sealed class TesseractUnavailableException(string message) : Exception(message);
+
 public sealed class Tesseract(IOptions<TesseractOptions> options)
 {
     readonly TesseractOptions _o = options.Value;
@@ -31,7 +33,17 @@ public sealed class Tesseract(IOptions<TesseractOptions> options)
             var missing = _o.Language.Split('+').Where(l => !langs.Contains(l)).ToList();
             return missing.Count == 0 ? null : $"Tesseract language data missing: {string.Join(", ", missing)}";
         }
+        catch (System.ComponentModel.Win32Exception)
+        {
+            return $"Tesseract not found at '{_o.Path}'. Install Tesseract, or set Tesseract:Path in appsettings.json to its full path.";
+        }
         catch (Exception e) { return $"Tesseract not usable: {e.Message}"; }
+    }
+
+    /// <summary>Fail fast, before rendering or reading the upload, when OCR cannot run.</summary>
+    public async Task EnsureAsync()
+    {
+        if (await CheckAsync() is { } problem) throw new TesseractUnavailableException(problem);
     }
 
     public Task<string> OcrAsync(string imagePath, CancellationToken ct) =>

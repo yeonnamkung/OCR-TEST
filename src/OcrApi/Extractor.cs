@@ -26,8 +26,8 @@ public sealed class Extractor(Tesseract tesseract)
         {
             return ext switch
             {
-                _ when Images.Contains(ext) => await OcrBytes(ms, ct),
-                ".pdf" => await Pdf(ms, ct),
+                _ when Images.Contains(ext) => await OcrFirst(() => OcrBytes(ms, ct)),
+                ".pdf" => await OcrFirst(() => Pdf(ms, ct)),
                 ".docx" or ".pptx" or ".hwpx" => Ooxml(ms, ext),
                 ".xlsx" or ".xls" => Sheets(ms),
                 ".hwp" => Hwp(ms),
@@ -36,11 +36,13 @@ public sealed class Extractor(Tesseract tesseract)
                 _ => throw new UnsupportedException($"Unsupported file type: {(ext == "" ? fileName : ext)}")
             };
         }
-        catch (Exception e) when (e is not (UnsupportedException or ExtractException or OperationCanceledException))
+        catch (Exception e) when (e is not (UnsupportedException or ExtractException or TesseractUnavailableException or OperationCanceledException))
         {
             throw new UnsupportedException($"Cannot read {fileName}: {e.Message}");
         }
     }
+
+    async Task<string> OcrFirst(Func<Task<string>> ocr) { await tesseract.EnsureAsync(); return await ocr(); }
 
     async Task<string> OcrBytes(Stream s, CancellationToken ct, string ext = ".img")
     {
