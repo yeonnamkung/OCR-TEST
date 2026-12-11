@@ -26,7 +26,12 @@ public sealed class Tesseract(IOptions<TesseractOptions> options)
 
     ProcessStartInfo Psi(params string[] args)
     {
-        var psi = new ProcessStartInfo(_o.Path) { RedirectStandardOutput = true, RedirectStandardError = true };
+        var psi = new ProcessStartInfo(_o.Path)
+        {
+            RedirectStandardOutput = true, RedirectStandardError = true,
+            // tesseract writes UTF-8; without this Windows decodes with the system codepage (CP949) and Korean turns to garbage
+            StandardOutputEncoding = System.Text.Encoding.UTF8, StandardErrorEncoding = System.Text.Encoding.UTF8
+        };
         foreach (var a in args) psi.ArgumentList.Add(a);
         if (_o.TessdataDir != "") { psi.ArgumentList.Add("--tessdata-dir"); psi.ArgumentList.Add(_o.TessdataDir); }
         return psi;
