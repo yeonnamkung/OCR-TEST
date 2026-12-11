@@ -1,0 +1,49 @@
+using System.Diagnostics;
+using Microsoft.Extensions.Options;
+
+namespace OcrApi;
+
+public sealed class TesseractOptions
+{
+    public string Path { get; set; } = "tesseract";
+    public string TessdataDir { get; set; } = "";
+    public string Language { get; set; } = "kor+eng";
+}
+
+public sealed class Tesseract(IOptions<TesseractOptions> options)
+{
+    readonly TesseractOptions _o = options.Value;
+
+    ProcessStartInfo Psi(params string[] args)
+    {
+        var psi = new ProcessStartInfo(_o.Path) { RedirectStandardOutput = true, RedirectStandardError = true };
+        foreach (var a in args) psi.ArgumentList.Add(a);
+        if (_o.TessdataDir != "") { psi.ArgumentList.Add("--tessdata-dir"); psi.ArgumentList.Add(_o.TessdataDir); }
+        return psi;
+    }
+
+    /// <summary>Returns a problem description, or null when tesseract and the configured languages work.</summary>
+    public async Task<string?> CheckAsync()
+    {
+        try
+        {
+            var langs = (await Run(Psi("--list-langs"), default)).Split('\n').Select(l => l.Trim()).ToHashSet();
+            var missing = _o.Language.Split('+').Where(l => !langs.Contains(l)).ToList();
+            return missing.Count == 0 ? null : $"Tesseract language data missing: {string.Join(", ", missing)}";
+        }
+        catch (Exception e) { return $"Tesseract not usable: {e.Message}"; }
+    }
+
+    public Task<string> OcrAsync(string imagePath, CancellationToken ct) =>
+        Run(Psi(imagePath, "stdout", "-l", _o.Language), ct);
+
+    static async Task<string> Run(ProcessStartInfo psi, CancellationToken ct)
+    {
+        using var p = Process.Start(psi) ?? throw new ExtractException("Cannot start tesseract.");
+        var err = p.StandardError.ReadToEndAsync(ct);
+        var output = await p.StandardOutput.ReadToEndAsync(ct);
+        await p.WaitForExitAsync(ct);
+        // older versions print --list-langs to stderr; success is judged by exit code
+        return p.ExitCode == 0 ? output : throw new ExtractException($"tesseract failed: {await err}");
+    }
+}
