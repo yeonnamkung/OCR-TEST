@@ -3,8 +3,9 @@
 <style>body{font:14px sans-serif;max-width:900px;margin:2em auto;padding:0 1em}pre{white-space:pre-wrap;background:#f4f4f4;padding:1em;min-height:6em}.err{color:#b00}</style>
 <h2>OCR 테스트</h2>
 <input type="file" id="f" accept=".png,.jpg,.jpeg,.bmp,.tif,.tiff,.gif,.webp,.pdf,.docx,.pptx,.xlsx,.xls,.doc,.ppt,.hwp,.hwpx">
-<button id="b">추출</button> <button id="i">이미지만 받기(zip)</button> <span id="s"></span>
+<button id="b">추출</button> <button id="i">이미지만 받기(zip)</button> <button id="m">MD 만들기(이미지 포함)</button> <span id="s"></span>
 <pre id="o"></pre>
+<div id="v"></div>
 <script>
 b.onclick = async () => {
   if (!f.files[0]) { s.textContent = "파일을 선택하세요."; return; }
@@ -26,6 +27,23 @@ i.onclick = async () => {
     if (!r.ok) { const j = await r.json().catch(() => ({})); o.className = "err"; o.textContent = j.error || j.detail || r.status; s.textContent = "오류 " + r.status; return; }
     const a = document.createElement("a"); a.href = URL.createObjectURL(await r.blob()); a.download = "images.zip"; a.click();
     s.textContent = "images.zip 다운로드";
+  } catch (e) { o.className = "err"; o.textContent = e.message; s.textContent = "연결 실패"; }
+};
+m.onclick = async () => {
+  if (!f.files[0]) { s.textContent = "파일을 선택하세요."; return; }
+  s.textContent = "처리 중..."; o.textContent = ""; o.className = ""; v.textContent = "";
+  const fd = new FormData(); fd.append("file", f.files[0]);
+  try {
+    const r = await fetch("/markdown", { method: "POST", body: fd });
+    if (!r.ok) { const j = await r.json().catch(() => ({})); o.className = "err"; o.textContent = j.error || j.detail || r.status; s.textContent = "오류 " + r.status; return; }
+    const md = await r.text();
+    const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([md], { type: "text/markdown" })); a.download = f.files[0].name.replace(/\.[^.]+$/, "") + ".md"; a.click();
+    for (const line of md.split("\n")) {   // preview: images drawn in place, text as is
+      const g = line.match(/^!\[\]\((data:[^)]+)\)$/);
+      if (g) { const im = document.createElement("img"); im.src = g[1]; im.style.maxWidth = "100%"; v.append(im); }
+      else v.append(Object.assign(document.createElement("div"), { textContent: line, style: "white-space:pre-wrap;min-height:1em" }));
+    }
+    s.textContent = "MD 다운로드 완료 (" + Math.round(md.length / 1024) + "KB)";
   } catch (e) { o.className = "err"; o.textContent = e.message; s.textContent = "연결 실패"; }
 };
 </script>

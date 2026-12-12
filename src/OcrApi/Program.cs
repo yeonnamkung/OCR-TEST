@@ -28,6 +28,17 @@ app.MapPost("/extract", async (IFormFile file, Extractor x, CancellationToken ct
     catch (ExtractException e) { return Results.Problem(e.Message, statusCode: 500); }
 }).DisableAntiforgery();
 
+// POST multipart "file" -> markdown text with the pictures embedded in place as base64 data URIs
+app.MapPost("/markdown", async (IFormFile file, Extractor x) =>
+{
+    try
+    {
+        await using var s = file.OpenReadStream();
+        return Results.Text(await x.MarkdownAsync(file.FileName, s), "text/markdown; charset=utf-8");
+    }
+    catch (UnsupportedException e) { return Results.BadRequest(new { error = e.Message }); }
+}).DisableAntiforgery();
+
 // POST multipart "file" -> zip of the images embedded in the document (no OCR)
 app.MapPost("/images", async (IFormFile file) =>
 {

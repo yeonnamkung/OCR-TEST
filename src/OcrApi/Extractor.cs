@@ -71,7 +71,7 @@ public sealed class Extractor(Tesseract tesseract)
     }
 
     // docx, pptx and hwpx are zips of XML where text lives in <t> elements inside <p> paragraphs.
-    static string Ooxml(Stream s, string ext)
+    static string Ooxml(Stream s, string ext, bool markdown = false)
     {
         using var zip = new ZipArchive(s, ZipArchiveMode.Read);
         var prefix = ext switch { ".docx" => "word/document", ".pptx" => "ppt/slides/slide", _ => "Contents/section" };
@@ -81,21 +81,86 @@ public sealed class Extractor(Tesseract tesseract)
         foreach (var e in parts)
         {
             using var es = e.Open();
-            Walk(XDocument.Load(es).Root!, sb);
-            sb.Append('\f');
+            Walk(XDocument.Load(es).Root!, sb, markdown ? ImageResolver(zip, e.FullName, ext) : null);
+            sb.Append(markdown ? "\n\n---\n\n" : "\f");
         }
-        return sb.ToString().Trim('\f');
+        return sb.ToString().Trim('\f', '\n', '-');
     }
 
-    static void Walk(XElement el, StringBuilder sb)
+    static string DataUri(string name, byte[] data)
     {
+        var mime = Path.GetExtension(name).ToLowerInvariant() switch
+        {
+            ".png" => "image/png", ".jpg" or ".jpeg" => "image/jpeg", ".gif" => "image/gif", ".bmp" => "image/bmp",
+            ".tif" or ".tiff" => "image/tiff", ".webp" => "image/webp", ".svg" => "image/svg+xml", var x => "image/" + x.TrimStart('.')
+        };
+        return $"![](data:{mime};base64,{Convert.ToBase64String(data)})";
+    }
+
+    // Maps a picture element in docx/pptx (a:blip r:embed -> relationship) or hwpx (hc:img binaryItemIDRef -> BinData/<id>.*) to a data URI.
+    static Func<XElement, string?> ImageResolver(ZipArchive zip, string part, string ext)
+    {
+        byte[]? Read(string path)
+        {
+            var entry = zip.GetEntry(path);
+            if (entry == null) return null;
+            using var s = entry.Open(); var ms = new MemoryStream(); s.CopyTo(ms); return ms.ToArray();
+        }
+        if (ext == ".hwpx")
+            return el =>
+            {
+                var id = el.Name.LocalName == "img" ? (string?)el.Attribute("binaryItemIDRef") : null;
+                var entry = id == null ? null : zip.Entries.FirstOrDefault(x => x.FullName.StartsWith("BinData/") && Path.GetFileNameWithoutExtension(x.Name).Equals(id, StringComparison.OrdinalIgnoreCase));
+                return entry == null ? null : DataUri(entry.Name, Read(entry.FullName)!);
+            };
+        var dir = Path.GetDirectoryName(part)!.Replace('\\', '/');
+        var relsEntry = zip.GetEntry($"{dir}/_rels/{Path.GetFileName(part)}.rels");
+        var rels = new Dictionary<string, string>();
+        if (relsEntry != null)
+        {
+            using var rs = relsEntry.Open();
+            foreach (var r in XDocument.Load(rs).Root!.Elements())
+                rels[(string)r.Attribute("Id")!] = (string)r.Attribute("Target")!;
+        }
+        return el =>
+        {
+            if (el.Name.LocalName != "blip") return null;
+            var id = el.Attributes().FirstOrDefault(a => a.Name.LocalName == "embed")?.Value;
+            if (id == null || !rels.TryGetValue(id, out var target)) return null;
+            var full = target.StartsWith('/') ? target.TrimStart('/') : Path.GetFullPath("/" + dir + "/" + target).TrimStart('/');
+            return Read(full) is { } data ? DataUri(full, data) : null;
+        };
+    }
+
+    public Task<string> MarkdownAsync(string fileName, Stream input)
+    {
+        var ext = Path.GetExtension(fileName).ToLowerInvariant();
+        var ms = new MemoryStream(); input.CopyTo(ms); ms.Position = 0;
+        try
+        {
+            return Task.FromResult(ext switch
+            {
+                ".docx" or ".pptx" or ".hwpx" => Ooxml(ms, ext, markdown: true),
+                ".hwp" => Hwp(ms, markdown: true),
+                _ => throw new UnsupportedException($"Markdown with images is supported for docx, pptx, hwpx, hwp, not {ext}.")
+            });
+        }
+        catch (Exception e) when (e is not (UnsupportedException or ExtractException or OperationCanceledException))
+        {
+            throw new UnsupportedException($"Cannot read {fileName}: {e.Message}");
+        }
+    }
+
+    static void Walk(XElement el, StringBuilder sb, Func<XElement, string?>? image = null)
+    {
+        if (image?.Invoke(el) is { } md) { sb.Append('\n').Append(md).Append('\n'); return; }
         switch (el.Name.LocalName)
         {
             case "t": sb.Append(string.Concat(el.Nodes().OfType<XText>().Select(t => t.Value))); return;
             case "tab": sb.Append('\t'); return;
             case "br" or "lineBreak": sb.Append('\n'); return;
         }
-        foreach (var c in el.Elements()) Walk(c, sb);
+        foreach (var c in el.Elements()) Walk(c, sb, image);
         if (el.Name.LocalName == "p") sb.Append('\n');
     }
 
@@ -113,13 +178,18 @@ public sealed class Extractor(Tesseract tesseract)
     }
 
     // HWP 5: OLE file; BodyText/SectionN holds (optionally deflated) records; tag 0x43 is paragraph text.
-    static string Hwp(Stream s)
+    static string Hwp(Stream s, bool markdown = false)
     {
         using var root = RootStorage.Open(s);
         var header = ReadAll(root.OpenStream("FileHeader"));
         var flags = BitConverter.ToUInt32(header, 36);
         if ((flags & 2) != 0) throw new UnsupportedException("Password-protected HWP is not supported.");
         if ((flags & 4) != 0) throw new UnsupportedException("Distribution-only HWP is not supported.");
+        var pics = new Dictionary<int, string>();
+        if (markdown)
+            foreach (var (name, data) in DocImages.Extract(".hwp", new MemoryStream(((MemoryStream)s).ToArray())))
+                if (name.StartsWith("BIN") && int.TryParse(Path.GetFileNameWithoutExtension(name)[3..], System.Globalization.NumberStyles.HexNumber, null, out var id))
+                    pics[id] = DataUri(name, data);
         var body = root.OpenStorage("BodyText");
         var sections = body.EnumerateEntries().Where(e => e.Name.StartsWith("Section")).OrderBy(e => e.Name.Length).ThenBy(e => e.Name, StringComparer.Ordinal);
         var sb = new StringBuilder();
@@ -133,6 +203,9 @@ public sealed class Extractor(Tesseract tesseract)
                 int size = (int)(h >> 20);
                 if (size == 0xFFF) { size = (int)BitConverter.ToUInt32(data, p); p += 4; }
                 if ((h & 0x3FF) == 0x43) HwpText(data.AsSpan(p, size), sb);
+                // SHAPE_COMPONENT_PICTURE: the BinData id sits at byte 71 of the record
+                else if (markdown && (h & 0x3FF) == 0x55 && size >= 73 && pics.TryGetValue(BitConverter.ToUInt16(data, p + 71), out var pic))
+                    sb.Append('\n').Append(pic).Append('\n');
                 p += size;
             }
         }
