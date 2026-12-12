@@ -28,6 +28,25 @@ app.MapPost("/extract", async (IFormFile file, Extractor x, CancellationToken ct
     catch (ExtractException e) { return Results.Problem(e.Message, statusCode: 500); }
 }).DisableAntiforgery();
 
+// POST multipart "file" -> zip of the images embedded in the document (no OCR)
+app.MapPost("/images", async (IFormFile file) =>
+{
+    var ext = Path.GetExtension(file.FileName).ToLowerInvariant();
+    try
+    {
+        var ms = new MemoryStream();
+        await using (var s = file.OpenReadStream()) await s.CopyToAsync(ms);
+        ms.Position = 0;
+        var images = DocImages.Extract(ext, ms);
+        return images.Count == 0
+            ? Results.NotFound(new { error = "No images in this document." })
+            : Results.File(DocImages.ToZip(images), "application/zip", "images.zip");
+    }
+    catch (UnsupportedException e) { return Results.BadRequest(new { error = e.Message }); }
+    catch (Exception e) when (e is InvalidDataException or IOException or ArgumentException or IndexOutOfRangeException)
+    { return Results.BadRequest(new { error = $"Cannot read {file.FileName}: {e.Message}" }); }
+}).DisableAntiforgery();
+
 app.Run();
 
 public partial class Program { }
